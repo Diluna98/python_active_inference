@@ -48,15 +48,28 @@ class FilteredRecedingHorizonInference(RecedingHorizonInference):
         if self.policy_batch_size is not None and self.policy_batch_size < 1:
             raise ValueError("policy_batch_size must be positive.")
 
-    def infer_states(self, agent: Any, time_step: int) -> FilteredStateInferenceResult:
+    def infer_states(
+        self,
+        agent: Any,
+        time_step: int,
+        *,
+        use_likelihood: bool = True,
+    ) -> FilteredStateInferenceResult:
         require_stage(agent, "observed")
-        result = infer_current_states(
-            agent,
-            agent.observations[0],
-            agent._receding_prior,
-            message_passing_iterations=self.message_passing_iterations,
-            convergence_tolerance=self.convergence_tolerance,
-        )
+        if use_likelihood:
+            result = infer_current_states(
+                agent,
+                agent.observations[0],
+                agent._receding_prior,
+                message_passing_iterations=self.message_passing_iterations,
+                convergence_tolerance=self.convergence_tolerance,
+            )
+        else:
+            result = prior_current_states(
+                agent,
+                agent._receding_prior,
+                message_passing_iterations=self.message_passing_iterations,
+            )
         agent.filtered_posteriors = [
             np.asarray(posterior, dtype=float).copy() for posterior in result.posteriors
         ]
@@ -154,16 +167,7 @@ def _variational_free_energy(
     return float(complexity - accuracy)
 
 
-def infer_current_states(
-    agent: Any,
-    observation: Sequence[float],
-    prior: Sequence[np.ndarray],
-    *,
-    message_passing_iterations: int,
-    convergence_tolerance: float,
-) -> FilteredStateInferenceResult:
-    """Infer one factorized current-state posterior without policy rollouts."""
-
+def _normalized_priors(agent: Any, prior: Sequence[np.ndarray]) -> list[np.ndarray]:
     priors = []
     for factor, values in enumerate(prior):
         normalized = np.asarray(values, dtype=float).copy()
@@ -176,7 +180,64 @@ def infer_current_states(
             raise ValueError("Current-state priors must be valid distributions.")
         normalized /= normalized.sum()
         priors.append(normalized)
+    return priors
 
+
+def prior_current_states(
+    agent: Any,
+    prior: Sequence[np.ndarray],
+    *,
+    message_passing_iterations: int,
+) -> FilteredStateInferenceResult:
+    """Current-state result when the observation contributes no evidence.
+
+    Every update of :func:`infer_current_states` is then
+    ``softmax(log prior + constant)``, so the posterior is the clipped,
+    normalised prior and no likelihood needs to be evaluated. Accuracy is zero
+    and complexity is the posterior-prior KL divergence. Compared with running
+    :func:`infer_current_states` on flat likelihoods, the posteriors agree to
+    rounding and the free energy differs by a policy-independent constant.
+    """
+
+    priors = _normalized_priors(agent, prior)
+    current = []
+    for values in priors:
+        posterior = np.clip(
+            softmax(log_stable_probability(values)), _MIN_PROBABILITY, 1.0
+        )
+        posterior = posterior / posterior.sum()
+        posterior = np.clip(posterior, _MIN_PROBABILITY, 1.0)
+        current.append(posterior / posterior.sum())
+    complexity = float(
+        sum(
+            posterior.dot(
+                log_stable_probability(posterior) - log_stable_probability(values)
+            )
+            for posterior, values in zip(current, priors)
+        )
+    )
+    iterations = min(2, message_passing_iterations)
+    return FilteredStateInferenceResult(
+        posteriors=tuple(posterior.copy() for posterior in current),
+        accuracy=0.0,
+        complexity=complexity,
+        variational_free_energy=complexity,
+        iterations=iterations,
+        converged=message_passing_iterations >= 2,
+    )
+
+
+def infer_current_states(
+    agent: Any,
+    observation: Sequence[float],
+    prior: Sequence[np.ndarray],
+    *,
+    message_passing_iterations: int,
+    convergence_tolerance: float,
+) -> FilteredStateInferenceResult:
+    """Infer one factorized current-state posterior without policy rollouts."""
+
+    priors = _normalized_priors(agent, prior)
     current = [values.copy() for values in priors]
     previous_free_energy = None
     change = np.inf

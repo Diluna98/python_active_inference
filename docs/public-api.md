@@ -171,6 +171,14 @@ outcome. There are no future-to-present messages.
 Diagnostics are available as `agent.last_state_inference` and
 `agent.last_policy_inference`.
 
+`agent.infer_states(use_likelihood=False)` completes the state stage without
+conditioning on the pending observation: the current posterior is the
+normalised prior, and no likelihood is evaluated. Use it when the observation
+is already in the prior, for example after copying a filtered belief from
+another agent into `D` and calling `reset()` and `observe()`. Accuracy is zero,
+so the evidence term differs from a flat-likelihood update only by a constant
+shared by all policies. Other inference engines raise `ValueError`.
+
 `policy_batch_size` is optional and must be positive when provided. It bounds
 the number of categorical policies in each vectorized EFE contraction. The
 default `None` evaluates every policy together. Batching changes peak memory,

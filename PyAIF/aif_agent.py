@@ -1053,13 +1053,37 @@ class ActiveInfAgent:
         plt.draw()
         plt.pause(0.01)
     
-    def infer_states(self, trial=None, t=None, res_idx=None, obs=None, dF_tol=None):
+    def infer_states(self, trial=None, t=None, res_idx=None, obs=None, dF_tol=None,
+                     *, use_likelihood=True):
+        """Update hidden-state beliefs from the pending observation.
+
+        ``use_likelihood=False`` (``FilteredRecedingHorizonInference`` only)
+        skips conditioning on the observation: the current posterior is the
+        normalised prior and no likelihood is evaluated. Use it when the
+        observation is already reflected in the prior, for example after
+        transferring a filtered belief into another agent's ``D``.
+        """
+        from PyAIF.inference.filtered_receding import FilteredRecedingHorizonInference
+
+        if not use_likelihood and not isinstance(
+            getattr(self, "inference", None), FilteredRecedingHorizonInference
+        ):
+            raise ValueError(
+                "use_likelihood=False requires FilteredRecedingHorizonInference."
+            )
         if self.receding_horizon:
             if obs is not None or res_idx is not None or dF_tol is not None:
                 raise ValueError("Use observe() and the inference configuration for receding inference.")
             if t is not None and t != self._current_time:
                 raise ValueError("t must match the current receding decision index.")
-            self.last_state_inference = self.inference.infer_states(self, self._current_time)
+            if use_likelihood:
+                self.last_state_inference = self.inference.infer_states(
+                    self, self._current_time
+                )
+            else:
+                self.last_state_inference = self.inference.infer_states(
+                    self, self._current_time, use_likelihood=False
+                )
             return
         if trial is None:
             trial = getattr(self, "_current_trial", 0)
