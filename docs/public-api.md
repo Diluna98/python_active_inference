@@ -149,6 +149,7 @@ agent = ActiveInfAgent(
     inference=FilteredRecedingHorizonInference(
         horizon=3,
         average_future_states=False,
+        policy_batch_size=128,
     ),
     action_selection="deterministic",
 ).reset()
@@ -169,6 +170,15 @@ through `horizon - 1`. The already-observed present is not scored as a future
 outcome. There are no future-to-present messages.
 Diagnostics are available as `agent.last_state_inference` and
 `agent.last_policy_inference`.
+
+`policy_batch_size` is optional and must be positive when provided. It bounds
+the number of categorical policies in each vectorized EFE contraction. The
+default `None` evaluates every policy together. Batching changes peak memory,
+not the mathematical score or chosen action.
+
+The result stored in `agent.last_state_inference` exposes `accuracy`,
+`complexity`, and `variational_free_energy`, related by
+`variational_free_energy = complexity - accuracy`.
 
 The filtered posterior is carried directly into the next action-conditioned
 prior. Policy-weighted averages of future state trajectories are skipped by

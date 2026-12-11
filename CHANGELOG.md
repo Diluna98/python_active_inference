@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-11
+
+### Added
+
+- `FilteredRecedingHorizonInference(policy_batch_size=...)` bounds the number
+  of categorical policies packed into each vectorized EFE contraction. This
+  limits peak intermediate memory for large policy spaces without changing
+  policy scores, predicted outcomes or selected actions.
+- Filtered current-state results now expose `accuracy` and `complexity` beside
+  `variational_free_energy`, with `F = complexity - accuracy`.
+
+### Validation
+
+- Batched and unbounded categorical policy evaluation are regression-tested
+  across divisible and non-divisible batch sizes, policy costs and dependent
+  transition factors.
+
 ## 0.5.0 - 2026-11-11
 
 ### Added

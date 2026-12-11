@@ -105,14 +105,24 @@ def deep_categorical_policy_risk(
 def _deep_categorical_policy_terms_batch(
     agent: Any,
     start_time: int,
+    policy_batch_size: Optional[int] = None,
 ):
-    """Vectorize expected utility and state information gain over policies."""
+    """Vectorize categorical policy terms in bounded policy batches."""
     num_policies = len(agent.policies)
+    if policy_batch_size is not None and policy_batch_size < 1:
+        raise ValueError("policy_batch_size must be positive")
+    batch_size = min(num_policies, policy_batch_size or num_policies)
     batch_axis = agent.num_factors
     outcome_axis = agent.num_factors + 1
     expected_utility = np.zeros(num_policies)
     state_information_gain = np.zeros(num_policies)
-    predictions = []
+    predictions = tuple(
+        tuple(
+            np.empty((num_policies, likelihood.shape[0]), dtype=float)
+            for likelihood in agent.A
+        )
+        for _ in range(start_time, agent.temporal_horizon)
+    )
 
     # These values are shared by every policy and future timestep.  Building
     # them inside the modality loop used to repeat the same allocations and
@@ -121,60 +131,67 @@ def _deep_categorical_policy_terms_batch(
         -np.sum(likelihood * log_stable_probability(likelihood), axis=0)
         for likelihood in agent.A
     )
-    posterior_batches = tuple(
-        tuple(
-            np.stack(
-                [
-                    agent.policy_dep_posteriors[policy_index, timestep, factor]
-                    for policy_index in range(num_policies)
-                ]
-            )
-            for factor in range(agent.num_factors)
-        )
-        for timestep in range(start_time, agent.temporal_horizon)
-    )
-
-    for timestep_offset, timestep in enumerate(
-        range(start_time, agent.temporal_horizon)
-    ):
-        timestep_predictions = []
-        for modality, likelihood in enumerate(agent.A):
-            dependencies = agent.mod_dep[modality]
-            arguments = [likelihood, [outcome_axis] + list(dependencies)]
-            for factor in dependencies:
-                factor_posteriors = posterior_batches[timestep_offset][factor]
-                arguments.extend([factor_posteriors, [batch_axis, factor]])
-            arguments.append([batch_axis, outcome_axis])
-            expected_outcome = np.einsum(*arguments, optimize=True)
-            timestep_predictions.append(expected_outcome)
-
-            outcome_entropy = -np.sum(
-                expected_outcome * log_stable_probability(expected_outcome),
-                axis=1,
-            )
-            likelihood_entropy = likelihood_entropies[modality]
-            entropy_arguments = [
-                likelihood_entropy,
-                list(dependencies),
-            ]
-            for factor in dependencies:
-                entropy_arguments.extend(
+    for batch_start in range(0, num_policies, batch_size):
+        batch_end = min(batch_start + batch_size, num_policies)
+        batch_slice = slice(batch_start, batch_end)
+        posterior_batches = tuple(
+            tuple(
+                np.stack(
                     [
-                        posterior_batches[timestep_offset][factor],
-                        [batch_axis, factor],
+                        agent.policy_dep_posteriors[policy_index, timestep, factor]
+                        for policy_index in range(batch_start, batch_end)
                     ]
                 )
-            entropy_arguments.append([batch_axis])
-            expected_likelihood_entropy = np.einsum(
-                *entropy_arguments,
-                optimize=True,
+                for factor in range(agent.num_factors)
             )
-            state_information_gain += outcome_entropy - expected_likelihood_entropy
-            expected_utility += expected_outcome.dot(agent.C[modality][:, timestep])
+            for timestep in range(start_time, agent.temporal_horizon)
+        )
 
-        predictions.append(tuple(timestep_predictions))
+        for timestep_offset, timestep in enumerate(
+            range(start_time, agent.temporal_horizon)
+        ):
+            for modality, likelihood in enumerate(agent.A):
+                dependencies = agent.mod_dep[modality]
+                arguments = [likelihood, [outcome_axis] + list(dependencies)]
+                for factor in dependencies:
+                    arguments.extend(
+                        [
+                            posterior_batches[timestep_offset][factor],
+                            [batch_axis, factor],
+                        ]
+                    )
+                arguments.append([batch_axis, outcome_axis])
+                expected_outcome = np.einsum(*arguments, optimize=True)
+                predictions[timestep_offset][modality][batch_slice] = expected_outcome
 
-    return expected_utility, state_information_gain, tuple(predictions)
+                outcome_entropy = -np.sum(
+                    expected_outcome * log_stable_probability(expected_outcome),
+                    axis=1,
+                )
+                entropy_arguments = [
+                    likelihood_entropies[modality],
+                    list(dependencies),
+                ]
+                for factor in dependencies:
+                    entropy_arguments.extend(
+                        [
+                            posterior_batches[timestep_offset][factor],
+                            [batch_axis, factor],
+                        ]
+                    )
+                entropy_arguments.append([batch_axis])
+                expected_likelihood_entropy = np.einsum(
+                    *entropy_arguments,
+                    optimize=True,
+                )
+                state_information_gain[batch_slice] += (
+                    outcome_entropy - expected_likelihood_entropy
+                )
+                expected_utility[batch_slice] += expected_outcome.dot(
+                    agent.C[modality][:, timestep]
+                )
+
+    return expected_utility, state_information_gain, predictions
 
 
 def _expected_log_likelihood_for_trajectory(
@@ -1012,6 +1029,7 @@ def infer_deep_temporal_policies(
     *,
     policy_workers: int = 1,
     state_average_start: Optional[int] = 0,
+    policy_batch_size: Optional[int] = None,
 ) -> DeepPolicyInferenceResult:
     """Score deep policies by expected free energy and update their posterior."""
 
@@ -1020,7 +1038,7 @@ def infer_deep_temporal_policies(
 
     if not agent.continous_obs and num_policies >= 4:
         utility, state_gain, batch_predictions = _deep_categorical_policy_terms_batch(
-            agent, start_time
+            agent, start_time, policy_batch_size
         )
         for offset, timestep_predictions in enumerate(batch_predictions):
             for modality, modality_predictions in enumerate(timestep_predictions):
