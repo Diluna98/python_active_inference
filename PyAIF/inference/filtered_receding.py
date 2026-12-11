@@ -1,7 +1,7 @@
 """Current-state filtering followed by policy-specific predictive rollouts."""
 
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Optional, Sequence
 
 import numpy as np
 
@@ -39,7 +39,7 @@ class FilteredRecedingHorizonInference(RecedingHorizonInference):
     """
 
     average_future_states: bool = False
-    policy_batch_size: int | None = None
+    policy_batch_size: Optional[int] = None
 
     def __post_init__(self) -> None:
         super().__post_init__()
