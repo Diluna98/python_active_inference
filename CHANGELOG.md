@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 0.6.1 - 2026-12-11
+
+### Added
+
+- `agent.infer_states(use_likelihood=False)` for
+  `FilteredRecedingHorizonInference`: completes the state stage without
+  conditioning on the pending observation. The current posterior is the
+  normalised prior and no likelihood is evaluated, so the cost no longer
+  grows with the size of `A`. Use it when the observation is already
+  reflected in the prior, e.g. after transferring a filtered belief into
+  another agent's `D`. Compared with running `infer_states()` on flat
+  likelihoods, posteriors and policy posteriors agree to rounding; the
+  evidence term in `F_policy` differs by a constant shared by all policies.
+
+### Validation
+
+- Tested against flat-likelihood inference (posteriors, policy posterior,
+  selected action) and for both categorical and continuous likelihoods.
+
 ## 0.6.0 - 2026-12-11
 
 ### Added

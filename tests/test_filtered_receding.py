@@ -340,3 +340,63 @@ def test_future_model_average_option_does_not_change_policy_selection():
     assert np.allclose(without_average[0], with_average[0])
     assert np.allclose(without_average[1], with_average[1])
     assert np.array_equal(without_average[2], with_average[2])
+
+
+def _agent_with_prior(prior, *, continuous=False):
+    agent = make_agent(continuous=continuous)
+    agent.D[0] = np.asarray(prior, dtype=float)
+    return agent.reset(normalize=False)
+
+
+@pytest.mark.parametrize("continuous", [False, True])
+def test_filter_without_likelihood_returns_prior(continuous):
+    agent = _agent_with_prior([0.8, 0.2], continuous=continuous)
+    agent.observe([-1.0] if continuous else [0])
+    agent.infer_states(use_likelihood=False)
+
+    result = agent.last_state_inference
+    assert np.allclose(result.posteriors[0], [0.8, 0.2], rtol=0, atol=1e-15)
+    assert np.allclose(agent.filtered_posteriors[0], [0.8, 0.2], rtol=0, atol=1e-15)
+    assert result.accuracy == 0.0
+    assert abs(result.complexity) < 1e-12
+    assert result.variational_free_energy == result.complexity
+    assert agent._receding_stage == "states"
+
+
+def test_filter_without_likelihood_matches_flat_likelihood():
+    skipped = _agent_with_prior([0.7, 0.3])
+    flat = _agent_with_prior([0.7, 0.3])
+    flat.A[0] = np.full_like(flat.A[0], 1.0 / flat.A[0].shape[0])
+
+    skipped.observe([1])
+    flat.observe([1])
+    skipped.infer_states(use_likelihood=False)
+    flat.infer_states()
+    assert np.allclose(
+        skipped.filtered_posteriors[0], flat.filtered_posteriors[0], rtol=0, atol=1e-15
+    )
+    # The evidence term differs only by a constant shared by every policy.
+    offsets = np.array(skipped.F_policy, dtype=float) - np.array(
+        flat.F_policy, dtype=float
+    )
+    assert np.allclose(offsets, offsets[0])
+
+    skipped.A[0] = flat.A[0] = make_agent().A[0]
+    for agent in (skipped, flat):
+        agent.infer_policies()
+    assert np.allclose(skipped.posterior_pi, flat.posterior_pi, rtol=0, atol=1e-12)
+    assert skipped.select_action() == flat.select_action()
+
+
+def test_filter_without_likelihood_requires_filtered_inference():
+    inference = ShallowInference(message_passing_iterations=10)
+    model, likelihood = make_components(inference)
+    agent = ActiveInfAgent(
+        model=model,
+        likelihood=likelihood,
+        inference=inference,
+        action_selection="deterministic",
+    ).reset()
+    agent.observe([0])
+    with pytest.raises(ValueError, match="FilteredRecedingHorizonInference"):
+        agent.infer_states(use_likelihood=False)
