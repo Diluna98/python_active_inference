@@ -234,6 +234,36 @@ def test_receding_modes_carry_dependent_predictions(inference_type):
                 )
 
 
+def test_filtered_policy_batching_preserves_dependent_transition_scores():
+    def evaluate(batch_size):
+        inference = FilteredRecedingHorizonInference(
+            horizon=3,
+            message_passing_iterations=16,
+            policy_batch_size=batch_size,
+        )
+        model, likelihood = human_model(inference)
+        agent = ActiveInfAgent(
+            model=model,
+            likelihood=likelihood,
+            inference=inference,
+            action_selection="deterministic",
+        ).reset()
+        agent.observe([1])
+        agent.infer_states()
+        agent.infer_policies()
+        return (
+            np.asarray(agent.expected_free_energy, dtype=float),
+            np.asarray(agent.posterior_pi, dtype=float),
+            agent.select_action(),
+        )
+
+    unbounded = evaluate(None)
+    batched = evaluate(1)
+    np.testing.assert_allclose(unbounded[0], batched[0])
+    np.testing.assert_allclose(unbounded[1], batched[1])
+    np.testing.assert_array_equal(unbounded[2], batched[2])
+
+
 def test_joint_transition_evidence_matches_single_factor_evidence():
     before = np.array([0.2, 0.7, 0.1])
     after = np.array([0.6, 0.4])

@@ -200,6 +200,22 @@ increasing the worker count; threading is most useful when each policy
 contains sufficiently large tensor contractions. `ShallowInference` accepts
 the same `policy_workers` option for concurrent policy scoring.
 
+Filtered receding-horizon inference can additionally bound the number of
+categorical policies packed into each vectorized contraction:
+
+```python
+inference = FilteredRecedingHorizonInference(
+    horizon=4,
+    policy_batch_size=128,
+)
+```
+
+The default `policy_batch_size=None` evaluates all policies together and is
+usually fastest when memory is ample. A positive batch size limits peak
+intermediate memory while preserving expected-free-energy terms, predictions
+and selected actions. This option affects categorical policy evaluation;
+continuous likelihoods retain their existing policy-worker path.
+
 See the reproducible
 [filtered receding-horizon CPU benchmark](benchmarks/results/2026-09-16-filtered-receding-windows-cpu.md)
 for comparisons among PyAIF temporal modes, classic NumPy pymdp, and current
@@ -255,6 +271,7 @@ domain-specific cost can be subtracted from every policy:
 ```python
 def human_effort(agent, policy_index, expected_states):
     return 0.5 * float(expected_states[0][1])
+
 
 agent = ActiveInfAgent(..., policy_cost_fn=human_effort)
 ```

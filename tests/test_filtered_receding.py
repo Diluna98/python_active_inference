@@ -22,12 +22,15 @@ def make_agent(
     horizon=3,
     workers=1,
     average_future_states=False,
+    policy_batch_size=None,
+    policy_cost_fn=None,
 ):
     inference = FilteredRecedingHorizonInference(
         horizon=horizon,
         message_passing_iterations=10,
         policy_workers=workers,
         average_future_states=average_future_states,
+        policy_batch_size=policy_batch_size,
     )
     model, likelihood = make_components(inference)
     if continuous:
@@ -37,6 +40,7 @@ def make_agent(
         likelihood=likelihood,
         inference=inference,
         action_selection="deterministic",
+        policy_cost_fn=policy_cost_fn,
     ).reset()
 
 
@@ -83,6 +87,83 @@ def test_categorical_current_filter_matches_shallow_inference():
         filtered.last_state_inference.posteriors[0],
         shallow.last_state_inference.posteriors[0],
     )
+
+
+@pytest.mark.parametrize("continuous", [False, True])
+def test_state_free_energy_exposes_accuracy_and_complexity(continuous):
+    agent = make_agent(continuous=continuous)
+    observation = [-1.0] if continuous else [0]
+    agent.observe(observation)
+    agent.infer_states()
+
+    result = agent.last_state_inference
+    assert np.isfinite(result.accuracy)
+    assert np.isfinite(result.complexity)
+    assert result.complexity >= -1e-12
+    assert np.isclose(
+        result.variational_free_energy,
+        result.complexity - result.accuracy,
+    )
+
+
+@pytest.mark.parametrize("invalid", [0, -1])
+def test_policy_batch_size_must_be_positive(invalid):
+    with pytest.raises(ValueError, match="policy_batch_size must be positive"):
+        FilteredRecedingHorizonInference(horizon=3, policy_batch_size=invalid)
+
+
+@pytest.mark.parametrize("batch_size", [1, 3, 128])
+def test_batched_policy_scoring_matches_unbounded_scoring(batch_size):
+    def policy_cost(agent, policy_index, expected_states):
+        del agent
+        return 0.125 * policy_index + 0.05 * expected_states[0][-1][0]
+
+    def evaluate(size):
+        agent = make_agent(
+            horizon=4,
+            policy_batch_size=size,
+            policy_cost_fn=policy_cost,
+        )
+        agent.observe([0])
+        agent.infer_states()
+        state_result = agent.last_state_inference
+        agent.infer_policies()
+        policy_result = agent.last_policy_inference
+        expected_observations = tuple(
+            tuple(
+                np.asarray(
+                    agent.policy_dep_expected_obs[policy_index, timestep][modality]
+                )
+                for modality in range(agent.num_modalities)
+            )
+            for policy_index in range(agent.num_policies)
+            for timestep in range(1, agent.temporal_horizon)
+        )
+        return agent, state_result, policy_result, expected_observations
+
+    baseline = evaluate(None)
+    batched = evaluate(batch_size)
+
+    assert np.allclose(
+        baseline[1].variational_free_energy,
+        batched[1].variational_free_energy,
+    )
+    for field in (
+        "expected_free_energy",
+        "variational_free_energy",
+        "policy_posterior",
+        "expected_utility",
+        "state_information_gain",
+        "parameter_information_gain",
+        "policy_cost",
+    ):
+        assert np.allclose(
+            np.asarray(getattr(baseline[2], field), dtype=float),
+            np.asarray(getattr(batched[2], field), dtype=float),
+        )
+    for expected, actual in zip(baseline[3], batched[3]):
+        assert np.allclose(expected, actual)
+    assert np.array_equal(baseline[0].select_action(), batched[0].select_action())
 
 
 @pytest.mark.parametrize("continuous", [False, True])
