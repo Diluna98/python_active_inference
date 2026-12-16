@@ -102,6 +102,43 @@ def deep_categorical_policy_risk(
     )
 
 
+def _policy_independent_posteriors(agent: Any, timestep: int) -> dict:
+    """Return the factors whose posterior is the same for every policy.
+
+    A factor whose transitions do not depend on the action (for example a
+    static target location) keeps one posterior across all policies.
+    """
+    posteriors = agent.policy_dep_posteriors
+    shared = {}
+    for factor in range(agent.num_factors):
+        first = posteriors[0, timestep, factor]
+        if all(
+            np.array_equal(posteriors[policy_index, timestep, factor], first)
+            for policy_index in range(1, len(agent.policies))
+        ):
+            shared[factor] = first
+    return shared
+
+
+def _sum_out_shared_factors(tensor, num_leading_axes, dependencies, shared):
+    """Contract ``tensor`` with the shared factor posteriors it depends on.
+
+    ``tensor`` has ``num_leading_axes`` axes (e.g. outcomes) followed by one
+    axis per entry of ``dependencies``. Returns the reduced tensor and the
+    dependencies that remain policy-specific.
+    """
+    remaining = [factor for factor in dependencies if factor not in shared]
+    summed = [factor for factor in dependencies if factor in shared]
+    if not summed:
+        return tensor, list(dependencies)
+    leading = list(range(51 - num_leading_axes, 51))
+    arguments = [tensor, leading + list(dependencies)]
+    for factor in summed:
+        arguments.extend([shared[factor], [factor]])
+    arguments.append(leading + remaining)
+    return np.einsum(*arguments, optimize=True), remaining
+
+
 def _deep_categorical_policy_terms_batch(
     agent: Any,
     start_time: int,
@@ -131,9 +168,30 @@ def _deep_categorical_policy_terms_batch(
         -np.sum(likelihood * log_stable_probability(likelihood), axis=0)
         for likelihood in agent.A
     )
+
+    # Factors with the same posterior under every policy are summed out of the
+    # likelihood and its entropy once per timestep, instead of once per policy
+    # batch. Only the policy-specific factors remain in the batched
+    # contractions below.
+    reduced_terms = []
+    for timestep in range(start_time, agent.temporal_horizon):
+        shared = _policy_independent_posteriors(agent, timestep)
+        timestep_terms = []
+        for modality, likelihood in enumerate(agent.A):
+            dependencies = agent.mod_dep[modality]
+            reduced_likelihood, remaining = _sum_out_shared_factors(
+                likelihood, 1, dependencies, shared
+            )
+            reduced_entropy, _ = _sum_out_shared_factors(
+                likelihood_entropies[modality], 0, dependencies, shared
+            )
+            timestep_terms.append((reduced_likelihood, reduced_entropy, remaining))
+        reduced_terms.append(timestep_terms)
+
     for batch_start in range(0, num_policies, batch_size):
         batch_end = min(batch_start + batch_size, num_policies)
         batch_slice = slice(batch_start, batch_end)
+        batch_count = batch_end - batch_start
         posterior_batches = tuple(
             tuple(
                 np.stack(
@@ -150,39 +208,45 @@ def _deep_categorical_policy_terms_batch(
         for timestep_offset, timestep in enumerate(
             range(start_time, agent.temporal_horizon)
         ):
-            for modality, likelihood in enumerate(agent.A):
-                dependencies = agent.mod_dep[modality]
-                arguments = [likelihood, [outcome_axis] + list(dependencies)]
-                for factor in dependencies:
-                    arguments.extend(
-                        [
-                            posterior_batches[timestep_offset][factor],
-                            [batch_axis, factor],
-                        ]
+            for modality in range(len(agent.A)):
+                likelihood, entropy, dependencies = reduced_terms[timestep_offset][
+                    modality
+                ]
+                if dependencies:
+                    arguments = [likelihood, [outcome_axis] + dependencies]
+                    for factor in dependencies:
+                        arguments.extend(
+                            [
+                                posterior_batches[timestep_offset][factor],
+                                [batch_axis, factor],
+                            ]
+                        )
+                    arguments.append([batch_axis, outcome_axis])
+                    expected_outcome = np.einsum(*arguments, optimize=True)
+
+                    entropy_arguments = [entropy, list(dependencies)]
+                    for factor in dependencies:
+                        entropy_arguments.extend(
+                            [
+                                posterior_batches[timestep_offset][factor],
+                                [batch_axis, factor],
+                            ]
+                        )
+                    entropy_arguments.append([batch_axis])
+                    expected_likelihood_entropy = np.einsum(
+                        *entropy_arguments,
+                        optimize=True,
                     )
-                arguments.append([batch_axis, outcome_axis])
-                expected_outcome = np.einsum(*arguments, optimize=True)
+                else:
+                    expected_outcome = np.repeat(
+                        likelihood[np.newaxis, :], batch_count, axis=0
+                    )
+                    expected_likelihood_entropy = np.full(batch_count, float(entropy))
                 predictions[timestep_offset][modality][batch_slice] = expected_outcome
 
                 outcome_entropy = -np.sum(
                     expected_outcome * log_stable_probability(expected_outcome),
                     axis=1,
-                )
-                entropy_arguments = [
-                    likelihood_entropies[modality],
-                    list(dependencies),
-                ]
-                for factor in dependencies:
-                    entropy_arguments.extend(
-                        [
-                            posterior_batches[timestep_offset][factor],
-                            [batch_axis, factor],
-                        ]
-                    )
-                entropy_arguments.append([batch_axis])
-                expected_likelihood_entropy = np.einsum(
-                    *entropy_arguments,
-                    optimize=True,
                 )
                 state_information_gain[batch_slice] += (
                     outcome_entropy - expected_likelihood_entropy
