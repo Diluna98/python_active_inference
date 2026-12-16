@@ -28,7 +28,7 @@ from .learning import (
     update_dirichlet_parameters,
 )
 
-__version__ = "0.6.2"
+__version__ = "0.6.3"
 
 __all__ = [
     "FilteredRecedingHorizonInference",

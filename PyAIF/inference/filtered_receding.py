@@ -100,16 +100,18 @@ class FilteredRecedingHorizonInference(RecedingHorizonInference):
         return result
 
 
-def _expected_log_likelihood(
+def _observation_log_likelihoods(
     agent: Any,
     observation: Sequence[float],
-    factor: int,
-    beliefs: Sequence[np.ndarray],
-) -> np.ndarray:
-    result = np.zeros(agent.states_dim[factor], dtype=float)
-    for modality, dependencies in enumerate(agent.mod_dep):
-        if factor not in dependencies:
-            continue
+) -> list[np.ndarray]:
+    """Log likelihood of the observation in each modality, over its factors.
+
+    It depends only on the observation, so one state-inference call computes
+    it once and reuses it for every factor update, sweep, iteration and
+    free-energy evaluation.
+    """
+    log_likelihoods = []
+    for modality in range(len(agent.mod_dep)):
         if agent.continous_obs:
             likelihood = agent.likelihood.likelihoods(
                 observation[modality],
@@ -121,15 +123,32 @@ def _expected_log_likelihood(
                 observation[modality],
                 axis=0,
             )
+        log_likelihoods.append(log_stable_probability(likelihood))
+    return log_likelihoods
+
+
+def _expected_log_likelihood(
+    agent: Any,
+    observation: Sequence[float],
+    factor: int,
+    beliefs: Sequence[np.ndarray],
+    log_likelihoods: Optional[Sequence[np.ndarray]] = None,
+) -> np.ndarray:
+    if log_likelihoods is None:
+        log_likelihoods = _observation_log_likelihoods(agent, observation)
+    result = np.zeros(agent.states_dim[factor], dtype=float)
+    for modality, dependencies in enumerate(agent.mod_dep):
+        if factor not in dependencies:
+            continue
         arguments: list[Any] = [
-            log_stable_probability(likelihood),
+            log_likelihoods[modality],
             list(dependencies),
         ]
         for dependency in dependencies:
             if dependency != factor:
                 arguments.extend([beliefs[dependency], [dependency]])
         arguments.append([factor])
-        result += np.einsum(*arguments)
+        result += np.einsum(*arguments, optimize=len(dependencies) > 2)
     return result
 
 
@@ -138,9 +157,12 @@ def _accuracy_complexity(
     observation: Sequence[float],
     priors: Sequence[np.ndarray],
     beliefs: Sequence[np.ndarray],
+    log_likelihoods: Optional[Sequence[np.ndarray]] = None,
 ) -> tuple[float, float]:
     """Return expected log likelihood and posterior-prior KL terms."""
 
+    if log_likelihoods is None:
+        log_likelihoods = _observation_log_likelihoods(agent, observation)
     accuracy = 0.0
     complexity = 0.0
     for factor, posterior in enumerate(beliefs):
@@ -149,6 +171,7 @@ def _accuracy_complexity(
             observation,
             factor,
             beliefs,
+            log_likelihoods,
         )
         accuracy += posterior.dot(likelihood)
         complexity += posterior.dot(
@@ -162,8 +185,11 @@ def _variational_free_energy(
     observation: Sequence[float],
     priors: Sequence[np.ndarray],
     beliefs: Sequence[np.ndarray],
+    log_likelihoods: Optional[Sequence[np.ndarray]] = None,
 ) -> float:
-    accuracy, complexity = _accuracy_complexity(agent, observation, priors, beliefs)
+    accuracy, complexity = _accuracy_complexity(
+        agent, observation, priors, beliefs, log_likelihoods
+    )
     return float(complexity - accuracy)
 
 
@@ -238,6 +264,7 @@ def infer_current_states(
     """Infer one factorized current-state posterior without policy rollouts."""
 
     priors = _normalized_priors(agent, prior)
+    log_likelihoods = _observation_log_likelihoods(agent, observation)
     current = [values.copy() for values in priors]
     previous_free_energy = None
     change = np.inf
@@ -257,6 +284,7 @@ def infer_current_states(
                     observation,
                     factor,
                     sweep,
+                    log_likelihoods,
                 )
                 posterior = softmax(log_stable_probability(priors[factor]) + likelihood)
                 posterior = np.clip(posterior, _MIN_PROBABILITY, 1.0)
@@ -274,6 +302,7 @@ def infer_current_states(
             observation,
             priors,
             current,
+            log_likelihoods,
         )
         completed_iterations = iteration + 1
         if previous_free_energy is not None:
@@ -282,7 +311,9 @@ def infer_current_states(
                 break
         previous_free_energy = free_energy
 
-    accuracy, complexity = _accuracy_complexity(agent, observation, priors, current)
+    accuracy, complexity = _accuracy_complexity(
+        agent, observation, priors, current, log_likelihoods
+    )
     return FilteredStateInferenceResult(
         posteriors=tuple(posterior.copy() for posterior in current),
         accuracy=accuracy,

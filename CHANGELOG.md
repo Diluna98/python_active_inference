@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.6.3 - 2026-12-16
+
+### Performance
+
+- `FilteredRecedingHorizonInference.infer_states` computes the log likelihood
+  of the observation (the observed slice of each `A`, logged) once per call
+  and reuses it for every factor update, both sweep directions, every
+  message-passing iteration and every free-energy evaluation. Previously it
+  was sliced and logged again in each of them. Contractions over more than
+  two factors now use an optimised `einsum` path. In a navigation model with
+  a 7 x 20 x 20 x 400 x 3 x 4 image likelihood, state inference went from
+  about 3.0 s to 0.19 s per decision on a desktop, with the same actions and
+  posteriors equal to within 2.7e-20.
+
+### Validation
+
+- Tested against the 0.6.2 contraction for expected log likelihoods, free
+  energy terms and full current-state inference (posteriors, free energy,
+  iteration count) on a four-factor model with modalities of one to four
+  dependencies.
+
 ## 0.6.2 - 2026-12-16
 
 ### Performance
