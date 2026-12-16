@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.6.2 - 2026-12-16
+
+### Performance
+
+- Deep temporal categorical policy scoring sums out, once per timestep, every
+  state factor whose posterior is the same under all policies (for example a
+  static target location whose transitions do not depend on the action),
+  before the per-batch contractions. Previously the full likelihood was
+  contracted against that same posterior for every policy batch. In a
+  navigation model with a 400-state static target, 1331 depth-3 policies and
+  a 7 x 20 x 20 x 400 x 3 x 4 image likelihood, policy scoring went from about
+  9.7 s to 0.9 s per decision on a desktop, with identical results to rounding
+  (largest differences 4.6e-13 in expected utility, 3.3e-14 in state
+  information gain) and the same selected policy.
+
+### Validation
+
+- Tested against the unreduced per-policy contraction with a shared static
+  factor, a modality that depends only on the shared factor, and a modality
+  with no shared factor, with and without policy batching.
+
 ## 0.6.1 - 2026-12-11
 
 ### Added
