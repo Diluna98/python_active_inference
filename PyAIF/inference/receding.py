@@ -79,7 +79,9 @@ def validate_agent(agent):
     checked = values[..., : len(controls)]  # as before: factors listed in controls_dim
     if np.any(checked < 0) or np.any(checked >= controls):
         raise ValueError("Policy action is outside controls_dim.")
-    uncontrolled = [f for f in range(agent.num_factors) if f not in agent.controlable_states]
+    uncontrolled = [
+        f for f in range(agent.num_factors) if f not in agent.controlable_states
+    ]
     if uncontrolled and np.any(values[..., uncontrolled]):
         raise ValueError("Uncontrolled factors must use action zero.")
 

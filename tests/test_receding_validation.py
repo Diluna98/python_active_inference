@@ -24,9 +24,13 @@ def _original_validate(agent):
 
 
 def _agent(policies, horizon=3, controls=(3, 1, 4), controllable=(0, 2)):
-    return SimpleNamespace(policies=policies, temporal_horizon=horizon,
-                           num_factors=len(controls), controls_dim=list(controls),
-                           controlable_states=list(controllable))
+    return SimpleNamespace(
+        policies=policies,
+        temporal_horizon=horizon,
+        num_factors=len(controls),
+        controls_dim=list(controls),
+        controlable_states=list(controllable),
+    )
 
 
 def _accepts(check, agent):
@@ -39,8 +43,12 @@ def _accepts(check, agent):
 
 def _cases():
     rng = np.random.default_rng(0)
-    good = [np.stack([rng.integers(0, 3, 2), np.zeros(2, int), rng.integers(0, 4, 2)], axis=1)
-            for _ in range(50)]
+    good = [
+        np.stack(
+            [rng.integers(0, 3, 2), np.zeros(2, int), rng.integers(0, 4, 2)], axis=1
+        )
+        for _ in range(50)
+    ]
     yield "valid", good
     yield "valid lists", [p.tolist() for p in good]
     yield "valid floats", [p.astype(float) for p in good]
