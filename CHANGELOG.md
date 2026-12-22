@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 0.6.4 - 2026-12-22
+
+### Performance
+
+- `create_object_tensor` builds constant-filled tensors (`'uniform'`,
+  `'ones'`, `'zeros'`, `'NaN'`) from one block per element size and value
+  instead of allocating every element separately in a Python loop. Each
+  element is still a distinct float64 array with the same shape and values.
+  `initialize_variables`, which receding-horizon `observe()` runs once per
+  decision, went from 282 ms to 30 ms on a desktop for a navigation agent
+  with 1331 policies. `'random'` tensors and the normalised one-dimensional
+  `'uniform'` case use the original construction.
+- Receding-horizon policy validation in `reset()` checks all policies in one
+  array operation instead of per policy and factor.
+
+### Validation
+
+- Constant-filled tensors are compared with the original construction for
+  every distribution and several shapes (values, shapes, dtypes, and that no
+  two elements share memory). The vectorised validator accepts and rejects
+  the same policy sets as the original.
+- Five full navigation missions (108 decisions) with 0.6.3 and 0.6.4 gave
+  identical decision records, scores and actions.
+
 ## 0.6.3 - 2026-12-16
 
 ### Performance

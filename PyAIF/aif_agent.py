@@ -2966,10 +2966,52 @@ class ActiveInfAgent:
         # Ensure last_dim has correct size
         if isinstance(last_dim, int):  
             last_dim = [last_dim]  # Convert single int to list
-        if len(last_dim) == 1:  
+        if len(last_dim) == 1:
             last_dim = last_dim * dims[-1]  # Apply the same value across the last dimension
 
-        # Initialize the tensor
+        if dist == 'random' or (dist == 'uniform' and len(dims) == 1 and last_dim[0] == 1):
+            array = self._create_object_tensor_elementwise(dist, dims, last_dim)
+        else:
+            array = self._create_object_tensor_filled(dist, dims, last_dim)
+        if len(dims) == 1 and dims[0] == 1:
+            array = array[0]
+        return array
+
+    _OBJECT_TENSOR_FILL = {'ones': 1.0, 'zeros': 0.0, 'NaN': np.nan}
+
+    def _create_object_tensor_filled(self, dist, dims, last_dim):
+        """Constant-filled object tensor, one column of the last dimension at a time.
+
+        Each element is a row of one ``(elements, size)`` block per last-dimension
+        index instead of a separately allocated array. Elements are distinct,
+        non-overlapping float64 arrays with the same values as the element-by-element
+        construction (``'uniform'`` holds ``1 / last_dim[i]``, as ``ones / last_dim[i]``).
+        """
+        array = np.empty(dims, dtype=object)
+        if array.size == 0:
+            return array
+        if dist == 'uniform':
+            values = [1.0 / last_dim[i] for i in range(dims[-1])]
+        elif dist in self._OBJECT_TENSOR_FILL:
+            values = [self._OBJECT_TENSOR_FILL[dist]] * dims[-1]
+        else:
+            raise ValueError(f"'{dist}' is not a recognized distribution. Choose from: 'uniform', 'zeros', 'ones', 'random'.")
+        columns = array.reshape(-1, dims[-1])  # a view: assignments fill ``array``
+        rows = columns.shape[0]
+        groups = {}  # columns with the same element size and value share one block
+        for i in range(dims[-1]):
+            size = last_dim[i] if i < len(last_dim) else last_dim[-1]
+            groups.setdefault((size, values[i]), []).append(i)
+        for (size, value), index in groups.items():
+            block = np.full((rows * len(index), size), value)
+            # Rows of ``block`` as object elements, without a Python-level loop.
+            elements = np.fromiter(block, dtype=object, count=block.shape[0])
+            columns[:, index] = elements.reshape(rows, len(index))
+        return array
+
+    def _create_object_tensor_elementwise(self, dist, dims, last_dim):
+        """Original element-by-element construction (used for 'random', whose draw
+        order it preserves, and for the normalized one-dimensional 'uniform' case)."""
         array = np.empty(dims, dtype=object)
 
         for indices in np.ndindex(array.shape):
@@ -3002,8 +3044,6 @@ class ActiveInfAgent:
             else:
                 for i in range(array.shape[-1]):
                     array[..., i] /= last_dim[i]
-        if len(dims) == 1 and dims[0] == 1:
-            array = array[0]
         return array
 
     def conver_to_joint_posterior(self):

@@ -61,21 +61,27 @@ def require_stage(agent, expected):
 
 
 def validate_agent(agent):
+    """Check all receding policies at once (same checks and messages as per policy)."""
+    shape = (agent.temporal_horizon - 1, agent.num_factors)
     for policy in agent.policies:
-        values = np.asarray(policy)
-        if values.shape != (agent.temporal_horizon - 1, agent.num_factors):
+        if np.shape(policy) != shape:
             raise ValueError(
                 "Receding policies must have shape (horizon - 1, num_factors)."
             )
-        if not np.all(np.isfinite(values)) or np.any(values != values.astype(int)):
-            raise ValueError("Policy actions must be finite integers.")
-        for factor, controls in enumerate(agent.controls_dim):
-            if np.any(values[:, factor] < 0) or np.any(values[:, factor] >= controls):
-                raise ValueError("Policy action is outside controls_dim.")
-            if factor not in agent.controlable_states and np.any(values[:, factor]):
-                raise ValueError("Uncontrolled factors must use action zero.")
     if len(agent.policies) == 0:
         raise ValueError("At least one receding policy is required.")
+    values = np.asarray(agent.policies)  # (policies, horizon - 1, num_factors)
+    if values.dtype == object or not np.issubdtype(values.dtype, np.number):
+        values = values.astype(float)
+    if not np.all(np.isfinite(values)) or np.any(values != values.astype(int)):
+        raise ValueError("Policy actions must be finite integers.")
+    controls = np.asarray(agent.controls_dim).reshape(-1)[: agent.num_factors]
+    checked = values[..., : len(controls)]  # as before: factors listed in controls_dim
+    if np.any(checked < 0) or np.any(checked >= controls):
+        raise ValueError("Policy action is outside controls_dim.")
+    uncontrolled = [f for f in range(agent.num_factors) if f not in agent.controlable_states]
+    if uncontrolled and np.any(values[..., uncontrolled]):
+        raise ValueError("Uncontrolled factors must use action zero.")
 
 
 def reset_receding(agent):
